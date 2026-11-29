@@ -130,6 +130,14 @@ function assertJobShape(job) {
   assertValidJobStatus(job);
 }
 
+test('GET /jobs/unknown-id returns 404, application/json, and { error: not found }', async () => {
+  const { port } = await startServer({ WORKERS: '1' });
+  const res = await getJobById(port, 'unknown-id');
+  assert.equal(res.status, 404);
+  assert.equal(res.contentType, 'application/json');
+  assert.deepEqual(res.body, { error: 'not found' });
+});
+
 test('GET /jobs/<existing id> returns 200, application/json, and body matching stored job', async () => {
   const { port } = await startServer({ WORKERS: '1' });
   const post = await postJob(port, { n: 10 });
