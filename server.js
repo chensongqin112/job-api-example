@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -93,8 +94,11 @@ function handleRequest(req, res) {
           sendJson(res, 400, { error: 'invalid n' });
           return;
         }
-        res.writeHead(404);
-        res.end();
+        const n = /** @type {{ n: number }} */ (body).n;
+        const id = randomUUID();
+        const status = 'queued';
+        jobs.push({ id, n, status });
+        sendJson(res, 201, { id, status });
       })
       .catch(() => {
         sendJson(res, 400, { error: 'invalid json' });
