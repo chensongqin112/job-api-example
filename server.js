@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import http from 'node:http';
+import express from 'express';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -104,30 +104,6 @@ function shutdownWorkers() {
 }
 
 /**
- * @param {import('node:http').IncomingMessage} req
- * @returns {Promise<unknown>}
- */
-function readJsonBody(req) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    req.on('data', (chunk) => chunks.push(chunk));
-    req.on('end', () => {
-      const raw = Buffer.concat(chunks).toString();
-      if (raw === '') {
-        resolve({});
-        return;
-      }
-      try {
-        resolve(JSON.parse(raw));
-      } catch {
-        reject(new Error('invalid json'));
-      }
-    });
-    req.on('error', reject);
-  });
-}
-
-/**
  * @param {unknown} body
  * @returns {{ ok: true, n: number, holdMs: number } | { ok: false, error: string }}
  */
@@ -148,63 +124,15 @@ function parseJobBody(body) {
   return { ok: true, n, holdMs: 0 };
 }
 
+/**
+ * @param {import('express').Response} res
+ * @param {number} status
+ * @param {unknown} payload
+ */
 function sendJson(res, status, payload) {
-  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.status(status);
+  res.setHeader('Content-Type', 'application/json');
   res.end(JSON.stringify(payload));
-}
-
-function handleRequest(req, res) {
-  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
-  if (req.method === 'GET' && url.pathname === '/health') {
-    sendJson(res, 200, { workers: poolSize });
-    return;
-  }
-  if (req.method === 'GET' && url.pathname === '/jobs') {
-    sendJson(res, 200, jobs.map(jobToJson));
-    return;
-  }
-  const jobIdMatch = req.method === 'GET' && url.pathname.match(/^\/jobs\/([^/]+)$/);
-  if (jobIdMatch) {
-    const id = jobIdMatch[1];
-    const job = jobs.find((j) => j.id === id);
-    if (!job) {
-      sendJson(res, 404, { error: 'not found' });
-      return;
-    }
-    sendJson(res, 200, jobToJson(job));
-    return;
-  }
-  if (req.method === 'POST' && url.pathname === '/jobs') {
-    readJsonBody(req)
-      .then((body) => {
-        const parsed = parseJobBody(body);
-        if (!parsed.ok) {
-          sendJson(res, 400, { error: parsed.error });
-          return;
-        }
-        const { n, holdMs } = parsed;
-        const id = randomUUID();
-        const job = {
-          id,
-          n,
-          holdMs,
-          status: 'queued',
-          count: null,
-          workerId: null,
-        };
-        jobs.push(job);
-        pendingJobIds.push(id);
-        dispatchJobs();
-        const status = job.status === 'queued' ? 'queued' : 'running';
-        sendJson(res, 201, { id, status });
-      })
-      .catch(() => {
-        sendJson(res, 400, { error: 'invalid json' });
-      });
-    return;
-  }
-  res.writeHead(404);
-  res.end();
 }
 
 function listenPortFromEnv() {
@@ -218,19 +146,78 @@ function listenPortFromEnv() {
 
 export function createServer() {
   startWorkerPool();
-  return http.createServer(handleRequest);
+  const app = express();
+  app.use(express.json());
+
+  app.get('/health', (_req, res) => {
+    sendJson(res, 200, { workers: poolSize });
+  });
+
+  app.get('/jobs', (_req, res) => {
+    sendJson(res, 200, jobs.map(jobToJson));
+  });
+
+  app.get('/jobs/:id', (req, res) => {
+    const job = jobs.find((j) => j.id === req.params.id);
+    if (!job) {
+      sendJson(res, 404, { error: 'not found' });
+      return;
+    }
+    sendJson(res, 200, jobToJson(job));
+  });
+
+  app.post('/jobs', (req, res) => {
+    const parsed = parseJobBody(req.body);
+    if (!parsed.ok) {
+      sendJson(res, 400, { error: parsed.error });
+      return;
+    }
+    const { n, holdMs } = parsed;
+    const id = randomUUID();
+    const job = {
+      id,
+      n,
+      holdMs,
+      status: 'queued',
+      count: null,
+      workerId: null,
+    };
+    jobs.push(job);
+    pendingJobIds.push(id);
+    dispatchJobs();
+    const status = job.status === 'queued' ? 'queued' : 'running';
+    sendJson(res, 201, { id, status });
+  });
+
+  app.use((_req, res) => {
+    res.sendStatus(404);
+  });
+
+  app.use((err, _req, res, next) => {
+    if (err instanceof SyntaxError && 'status' in err && err.status === 400 && 'body' in err) {
+      sendJson(res, 400, { error: 'invalid json' });
+      return;
+    }
+    if (err.type === 'entity.parse.failed') {
+      sendJson(res, 400, { error: 'invalid json' });
+      return;
+    }
+    next(err);
+  });
+
+  return app;
 }
 
 function main() {
-  const server = createServer();
+  const app = createServer();
   const port = listenPortFromEnv();
-  server.listen(port, () => {
-    const addr = server.address();
+  const httpServer = app.listen(port, () => {
+    const addr = httpServer.address();
     const actualPort = typeof addr === 'object' && addr !== null ? addr.port : port;
     console.log(`listening ${actualPort}`);
   });
   const stop = () => {
-    server.close();
+    httpServer.close();
     shutdownWorkers();
   };
   process.on('SIGTERM', stop);
