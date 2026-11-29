@@ -19,20 +19,87 @@ function resolvePoolSize() {
 }
 
 const poolSize = resolvePoolSize();
+/** @type {{ worker: Worker, busy: boolean }[]} */
 const workers = [];
-/** @type {unknown[]} */
+/** @type {{ id: string, n: number, status: string, count: number | null, workerId: number | null }[]} */
 const jobs = [];
+/** @type {string[]} */
+const pendingJobIds = [];
 
 function startWorkerPool() {
   const workerPath = path.join(__dirname, 'worker.js');
   for (let i = 0; i < poolSize; i++) {
-    workers.push(new Worker(workerPath));
+    const worker = new Worker(workerPath);
+    const slot = { worker, busy: false };
+    worker.on('message', (msg) => handleWorkerMessage(slot, msg));
+    workers.push(slot);
   }
 }
 
+/**
+ * @param {{ worker: Worker, busy: boolean }} slot
+ * @param {unknown} msg
+ */
+function handleWorkerMessage(slot, msg) {
+  if (msg === null || typeof msg !== 'object') {
+    return;
+  }
+  const { type, jobId } = /** @type {{ type?: string, jobId?: string }} */ (msg);
+  const job = jobs.find((j) => j.id === jobId);
+  if (!job) {
+    return;
+  }
+
+  if (type === 'started') {
+    const { workerId } = /** @type {{ workerId: number }} */ (msg);
+    job.status = 'running';
+    job.workerId = workerId;
+    return;
+  }
+
+  if (type === 'done') {
+    const { count } = /** @type {{ count: number }} */ (msg);
+    job.status = 'done';
+    job.count = count;
+    slot.busy = false;
+    dispatchJobs();
+  }
+}
+
+function dispatchJobs() {
+  for (const slot of workers) {
+    if (slot.busy) {
+      continue;
+    }
+    const nextId = pendingJobIds.shift();
+    if (nextId === undefined) {
+      break;
+    }
+    const job = jobs.find((j) => j.id === nextId);
+    if (!job || job.status !== 'queued') {
+      continue;
+    }
+    slot.busy = true;
+    slot.worker.postMessage({ jobId: job.id, n: job.n });
+  }
+}
+
+/**
+ * @param {{ id: string, n: number, status: string, count: number | null, workerId: number | null }} job
+ */
+function jobToJson(job) {
+  return {
+    id: job.id,
+    status: job.status,
+    n: job.n,
+    count: job.count,
+    workerId: job.workerId,
+  };
+}
+
 function shutdownWorkers() {
-  for (const w of workers) {
-    w.terminate();
+  for (const { worker } of workers) {
+    worker.terminate();
   }
 }
 
@@ -84,7 +151,18 @@ function handleRequest(req, res) {
     return;
   }
   if (req.method === 'GET' && url.pathname === '/jobs') {
-    sendJson(res, 200, jobs);
+    sendJson(res, 200, jobs.map(jobToJson));
+    return;
+  }
+  const jobIdMatch = req.method === 'GET' && url.pathname.match(/^\/jobs\/([^/]+)$/);
+  if (jobIdMatch) {
+    const id = jobIdMatch[1];
+    const job = jobs.find((j) => j.id === id);
+    if (!job) {
+      sendJson(res, 404, { error: 'not found' });
+      return;
+    }
+    sendJson(res, 200, jobToJson(job));
     return;
   }
   if (req.method === 'POST' && url.pathname === '/jobs') {
@@ -96,8 +174,17 @@ function handleRequest(req, res) {
         }
         const n = /** @type {{ n: number }} */ (body).n;
         const id = randomUUID();
-        const status = 'queued';
-        jobs.push({ id, n, status });
+        const job = {
+          id,
+          n,
+          status: 'queued',
+          count: null,
+          workerId: null,
+        };
+        jobs.push(job);
+        pendingJobIds.push(id);
+        dispatchJobs();
+        const status = job.status === 'queued' ? 'queued' : 'running';
         sendJson(res, 201, { id, status });
       })
       .catch(() => {
