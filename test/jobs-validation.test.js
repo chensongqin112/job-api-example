@@ -129,3 +129,25 @@ test('POST /jobs with n less than 2 returns 400', async () => {
     assert.deepEqual(list.body, []);
   }
 });
+
+test('POST /jobs with non-integer holdMs returns 400 and stores no job', async () => {
+  const { port } = await startServer();
+  const post = await postJob(port, { n: 10, holdMs: 1.5 });
+  assert.equal(post.status, 400);
+  assert.equal(post.contentType, 'application/json');
+
+  const list = await getJobs(port);
+  assert.equal(list.status, 200);
+  assert.deepEqual(list.body, []);
+});
+
+test('POST /jobs with holdMs less than 0 returns 400 and stores no job', async () => {
+  const { port } = await startServer();
+  const post = await postJob(port, { n: 10, holdMs: -1 });
+  assert.equal(post.status, 400);
+  assert.equal(post.contentType, 'application/json');
+
+  const list = await getJobs(port);
+  assert.equal(list.status, 200);
+  assert.deepEqual(list.body, []);
+});

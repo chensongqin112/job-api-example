@@ -21,7 +21,7 @@ function resolvePoolSize() {
 const poolSize = resolvePoolSize();
 /** @type {{ worker: Worker, busy: boolean }[]} */
 const workers = [];
-/** @type {{ id: string, n: number, status: string, count: number | null, workerId: number | null }[]} */
+/** @type {{ id: string, n: number, holdMs: number, status: string, count: number | null, workerId: number | null }[]} */
 const jobs = [];
 /** @type {string[]} */
 const pendingJobIds = [];
@@ -80,12 +80,12 @@ function dispatchJobs() {
       continue;
     }
     slot.busy = true;
-    slot.worker.postMessage({ jobId: job.id, n: job.n });
+    slot.worker.postMessage({ jobId: job.id, n: job.n, holdMs: job.holdMs });
   }
 }
 
 /**
- * @param {{ id: string, n: number, status: string, count: number | null, workerId: number | null }} job
+ * @param {{ id: string, n: number, holdMs: number, status: string, count: number | null, workerId: number | null }} job
  */
 function jobToJson(job) {
   return {
@@ -129,14 +129,23 @@ function readJsonBody(req) {
 
 /**
  * @param {unknown} body
- * @returns {boolean}
+ * @returns {{ ok: true, n: number, holdMs: number } | { ok: false, error: string }}
  */
-function isValidJobN(body) {
+function parseJobBody(body) {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) {
-    return false;
+    return { ok: false, error: 'invalid n' };
   }
-  const n = /** @type {{ n?: unknown }} */ (body).n;
-  return Number.isInteger(n) && n >= 2;
+  const { n, holdMs } = /** @type {{ n?: unknown, holdMs?: unknown }} */ (body);
+  if (!Number.isInteger(n) || n < 2) {
+    return { ok: false, error: 'invalid n' };
+  }
+  if (holdMs !== undefined) {
+    if (!Number.isInteger(holdMs) || holdMs < 0) {
+      return { ok: false, error: 'invalid holdMs' };
+    }
+    return { ok: true, n, holdMs };
+  }
+  return { ok: true, n, holdMs: 0 };
 }
 
 function sendJson(res, status, payload) {
@@ -168,15 +177,17 @@ function handleRequest(req, res) {
   if (req.method === 'POST' && url.pathname === '/jobs') {
     readJsonBody(req)
       .then((body) => {
-        if (!isValidJobN(body)) {
-          sendJson(res, 400, { error: 'invalid n' });
+        const parsed = parseJobBody(body);
+        if (!parsed.ok) {
+          sendJson(res, 400, { error: parsed.error });
           return;
         }
-        const n = /** @type {{ n: number }} */ (body).n;
+        const { n, holdMs } = parsed;
         const id = randomUUID();
         const job = {
           id,
           n,
+          holdMs,
           status: 'queued',
           count: null,
           workerId: null,

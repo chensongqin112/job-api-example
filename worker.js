@@ -21,9 +21,13 @@ function countPrimesUpTo(n) {
   return count;
 }
 
-parentPort.on('message', (msg) => {
-  const { jobId, n } = /** @type {{ jobId: string, n: number }} */ (msg);
+parentPort.on('message', async (msg) => {
+  const { jobId, n, holdMs = 0 } =
+    /** @type {{ jobId: string, n: number, holdMs?: number }} */ (msg);
   parentPort.postMessage({ type: 'started', jobId, workerId: threadId });
+  if (holdMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, holdMs));
+  }
   const count = countPrimesUpTo(n);
   parentPort.postMessage({ type: 'done', jobId, count });
 });
