@@ -19,6 +19,8 @@ function resolvePoolSize() {
 
 const poolSize = resolvePoolSize();
 const workers = [];
+/** @type {unknown[]} */
+const jobs = [];
 
 function startWorkerPool() {
   const workerPath = path.join(__dirname, 'worker.js');
@@ -33,12 +35,70 @@ function shutdownWorkers() {
   }
 }
 
+/**
+ * @param {import('node:http').IncomingMessage} req
+ * @returns {Promise<unknown>}
+ */
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString();
+      if (raw === '') {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(new Error('invalid json'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+/**
+ * @param {unknown} body
+ * @returns {boolean}
+ */
+function isValidJobN(body) {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    return false;
+  }
+  const n = /** @type {{ n?: unknown }} */ (body).n;
+  return Number.isInteger(n) && n >= 2;
+}
+
+function sendJson(res, status, payload) {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(payload));
+}
+
 function handleRequest(req, res) {
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
   if (req.method === 'GET' && url.pathname === '/health') {
-    const body = JSON.stringify({ workers: poolSize });
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(body);
+    sendJson(res, 200, { workers: poolSize });
+    return;
+  }
+  if (req.method === 'GET' && url.pathname === '/jobs') {
+    sendJson(res, 200, jobs);
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/jobs') {
+    readJsonBody(req)
+      .then((body) => {
+        if (!isValidJobN(body)) {
+          sendJson(res, 400, { error: 'invalid n' });
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      })
+      .catch(() => {
+        sendJson(res, 400, { error: 'invalid json' });
+      });
     return;
   }
   res.writeHead(404);
